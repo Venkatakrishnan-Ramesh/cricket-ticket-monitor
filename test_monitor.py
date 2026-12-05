@@ -76,5 +76,22 @@ class DedupeAndBaselineTest(unittest.TestCase):
         self.assertTrue(m.should_alert(info, "html", is_baseline=False))
 
 
+class DuplicateUrlTest(unittest.TestCase):
+    def test_same_ticket_url_from_two_pages_alerts_once(self):
+        sent, opened = [], []
+        orig = (m.fetch, m.notify, m.open_in_browser)
+        m.fetch = lambda url: KSCA_SALE_HTML
+        m.notify = lambda c, t, msg, p, click="": sent.append(click)
+        m.open_in_browser = lambda c, u: opened.append(u)
+        try:
+            state = {}
+            for name in ("KSCA home", "KSCA news"):
+                m.check_source({"name": name, "kind": "html", "url": "https://k/"}, state, {})
+        finally:
+            m.fetch, m.notify, m.open_in_browser = orig
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(len(sent), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

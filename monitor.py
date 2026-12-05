@@ -188,6 +188,11 @@ def open_in_browser(config: dict, url: str) -> None:
 
 # ---------- orchestration ----------
 
+def is_duplicate_url(signal: Signal, alerted_urls: set[str]) -> bool:
+    """Same ticket URL linked from several pages should alert only once."""
+    return signal.is_ticket and signal.url in alerted_urls
+
+
 def check_source(source: dict, state: dict, config: dict) -> None:
     name, kind, url = source["name"], source["kind"], source["url"]
     src_state = state.setdefault(name, {"seen": [], "failures": 0, "baselined": False})
@@ -205,14 +210,18 @@ def check_source(source: dict, state: dict, config: dict) -> None:
     src_state["failures"] = 0
     seen = set(src_state["seen"])
     is_baseline = not src_state["baselined"]
+    alerted_urls = set(state.setdefault("_alerted_urls", []))
     for signal in select_new(signals, seen):
-        if should_alert(signal, kind, is_baseline):
+        if should_alert(signal, kind, is_baseline) and not is_duplicate_url(signal, alerted_urls):
             prio = alert_priority(signal, kind)
             prefix = "TICKETS? " if prio == PRIORITY_URGENT else ""
             notify(config, f"{prefix}IND vs SL – {name}", signal.text[:300], prio, signal.url)
             if prio == PRIORITY_URGENT:
                 open_in_browser(config, signal.url)
+            if signal.is_ticket:
+                alerted_urls.add(signal.url)
         seen.add(signal.key)
+    state["_alerted_urls"] = sorted(alerted_urls)[-MAX_SEEN_PER_SOURCE:]
     src_state["seen"] = list(seen)[-MAX_SEEN_PER_SOURCE:]
     src_state["baselined"] = True
     print(f"[ok] {name}: {len(signals)} mentions, baseline={is_baseline}")
