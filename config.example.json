@@ -1,0 +1,37 @@
+{
+  "ntfy_server": "https://ntfy.sh",
+  "ntfy_topic": "CHANGE-ME-setup.sh-generates-a-random-one",
+  "open_browser": "firefox",
+  "sources": [
+    {
+      "name": "KSCA home",
+      "kind": "html",
+      "url": "https://www.ksca.cricket/"
+    },
+    {
+      "name": "KSCA news",
+      "kind": "html",
+      "url": "https://www.ksca.cricket/news/"
+    },
+    {
+      "name": "KSCA Chinnaswamy matches",
+      "kind": "html",
+      "url": "https://www.ksca.cricket/matches-hosted-at-m-chinnaswamy-stadium/"
+    },
+    {
+      "name": "BCCI",
+      "kind": "html",
+      "url": "https://www.bcci.tv/"
+    },
+    {
+      "name": "District",
+      "kind": "html",
+      "url": "https://www.district.in/"
+    },
+    {
+      "name": "Google News",
+      "kind": "rss",
+      "url": "https://news.google.com/rss/search?q=%22India+vs+Sri+Lanka%22+ODI+tickets+when:7d&hl=en-IN&gl=IN&ceid=IN:en"
+    }
+  ]
+}

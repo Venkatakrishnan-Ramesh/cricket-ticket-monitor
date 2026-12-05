@@ -1,0 +1,76 @@
+# cricket-ticket-monitor
+
+Get a phone alert the moment tickets for a cricket match go on sale — no more
+refreshing pages or relying on hourly alerts.
+
+Built for **India vs Sri Lanka, 2nd ODI — M. Chinnaswamy Stadium, Bengaluru (16 Dec 2026)**,
+easy to retarget at any match.
+
+## How it works
+
+```
+systemd timer (every 2 min)
+   └─ monitor.py ── polls ──> KSCA (home, news, Chinnaswamy page), BCCI, District, Google News RSS
+          │
+          ├─ new "India vs Sri Lanka" + ticket link?  ──> ntfy.sh topic ──> phone push (urgent)
+          │                                           ──> desktop notification
+          │                                           ──> opens the link in Firefox
+          └─ state.json (dedupe, so each finding alerts once)
+```
+
+- **Polling in, pub/sub out:** official sites have no event feed, so the script polls;
+  alerts fan out through [ntfy](https://ntfy.sh) pub/sub to any subscribed device.
+- **Strict matching:** only `India vs Sri Lanka` / `IND v SL` / `india-vs-sri-lanka`
+  patterns count, avoiding false hits on unrelated "Sri Lanka" text.
+- **Priorities:** ticket link = urgent (5), ticket headline in news = high (4),
+  other new match mention = info (3), source down for ~30 min = info.
+- **Baseline:** first run records what already exists and only alerts if a ticket link is
+  already live, so you don't get flooded on install.
+
+## What it does NOT do
+
+It never logs in, buys, solves CAPTCHAs or bypasses queues/bot protection. It tells you
+when to go; you book yourself. Sites that block scripts (e.g. BookMyShow returns 403) are
+covered only through news, not scraped around.
+
+## Setup (Linux, systemd)
+
+```bash
+git clone https://github.com/Venkatakrishnan-Ramesh/cricket-ticket-monitor
+cd cricket-ticket-monitor
+pip install requests beautifulsoup4   # or your distro packages
+./setup.sh                            # creates config.json with a random private topic + timer
+python3 monitor.py --test-notify      # check the push arrives
+```
+
+Phone: install the **ntfy** app → `+` → enter the topic printed by `setup.sh`.
+On Android set ntfy battery usage to *Unrestricted* for instant delivery.
+Treat the topic like a password — anyone who knows it can read or send your alerts.
+
+Keep the laptop awake and running:
+
+```bash
+systemd-run --user --unit=ticket-inhibit systemd-inhibit \
+  --what=sleep:idle:handle-lid-switch --why="ticket monitor" sleep 12d
+loginctl enable-linger   # keep timer running after logout
+```
+
+## Commands
+
+| Task | Command |
+|---|---|
+| Run once now | `python3 monitor.py` |
+| Test push | `python3 monitor.py --test-notify` |
+| Logs | `journalctl --user -u ticket-monitor -f` |
+| Tests | `python3 -m unittest -v test_monitor` |
+| Stop after match | `systemctl --user disable --now ticket-monitor.timer && systemctl --user stop ticket-inhibit` |
+
+## Adapting to another match
+
+1. Edit `MATCH_RE` in `monitor.py` for the teams (e.g. `india vs australia`).
+2. Edit `sources` in `config.example.json` / `config.json` for the host association's pages.
+3. Run the tests and add a case for the new spelling.
+
+## License
+
+MIT
