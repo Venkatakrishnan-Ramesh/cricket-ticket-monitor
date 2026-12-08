@@ -179,6 +179,26 @@ class UpiTest(unittest.TestCase):
             self.assertFalse(ab.UPI_SEND_LABEL_RE.match(bad), bad)
 
 
+class BookingStatusTest(unittest.TestCase):
+    def test_success(self):
+        for text in ["Booking confirmed! Booking ID: DIS123", "Payment successful",
+                     "Your tickets are booked", "Order confirmed"]:
+            self.assertEqual(ab.booking_status(text), "success", text)
+
+    def test_failure(self):
+        for text in ["Payment failed. Try again", "Transaction declined",
+                     "UPI request expired", "Payment cancelled"]:
+            self.assertEqual(ab.booking_status(text), "failed", text)
+
+    def test_pending(self):
+        self.assertIsNone(ab.booking_status("Waiting for payment approval in your UPI app"))
+        self.assertIsNone(ab.booking_status("Order summary. Booking ID: DIS123. Pay ₹6,708"))
+
+    def test_success_wins_over_retry_text(self):
+        self.assertEqual(ab.booking_status("Payment successful. Earlier attempt failed"),
+                         "success")
+
+
 class ProfileLockTest(unittest.TestCase):
     def test_lock_symlink_means_in_use(self):
         import os

@@ -61,6 +61,12 @@ QUEUE_RE = re.compile(r"waiting\s*room|in\s+(?:the\s+)?queue|queue\s*position|"
                       r"(?:people|persons?)\s+ahead\s+of\s+you", re.IGNORECASE)
 QUEUE_URL_RE = re.compile(r"/queue/", re.IGNORECASE)
 PEOPLE_AHEAD_RE = re.compile(r"([\d,]+)\s+(?:people|persons?)\s+ahead", re.IGNORECASE)
+BOOKED_RE = re.compile(r"booking\s*(?:is\s*)?confirmed|payment\s*successful|"
+                       r"tickets?\s*(?:are|is|have\s*been)\s*booked|order\s*confirmed",
+                       re.IGNORECASE)  # not "booking id": often shown before payment
+PAY_FAILED_RE = re.compile(r"payment\s*(?:has\s*)?(?:failed|cancell?ed|declined)|"
+                           r"transaction\s*(?:failed|declined)|request\s*expired",
+                           re.IGNORECASE)
 BOOK_LABEL_RE = re.compile(r"^\s*(?:book|buy|get)(?:\s+(?:now|tickets?))?\s*$", re.IGNORECASE)
 SOLD_OUT_LABEL_RE = re.compile(r"^\s*(?:notify\s*me|sold\s*out|coming\s*soon)\s*$",
                                re.IGNORECASE)
@@ -187,6 +193,15 @@ def live_seat_status(page_text: str) -> list[tuple[str, int, bool]]:
 def is_payment_page(page_text: str, url: str = "") -> bool:
     """Text (pass all frames' text joined) or URL looks like a payment step."""
     return bool(PAYMENT_PAGE_RE.search(page_text or "") or PAYMENT_URL_RE.search(url or ""))
+
+
+def booking_status(page_text: str) -> str | None:
+    """'success' / 'failed' once the payment outcome is on screen, else None (pending)."""
+    if BOOKED_RE.search(page_text or ""):
+        return "success"
+    if PAY_FAILED_RE.search(page_text or ""):
+        return "failed"
+    return None
 
 
 def shows_quantity(row_text: str, quantity: int) -> bool:

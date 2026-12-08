@@ -17,11 +17,12 @@ from playwright.sync_api import Error as PwError, Locator, Page, sync_playwright
 import monitor
 import stands
 from autobook import (BOOK_LABEL_RE, PROCEED_LABEL_RE, UPI_SEND_LABEL_RE, AutobookConfig,
-                      cta_state, payable_total,
+                      booking_status, cta_state, payable_total,
                       detect_block, is_forbidden_label, is_payment_page, is_queue_page,
                       live_seat_status, people_ahead, shows_quantity)
 from stands import Offer
 
+NAG_SECONDS = 60
 QUEUE_POLL_MS = 20_000
 QUEUE_PUSH_SECONDS = 600
 
@@ -251,8 +252,11 @@ def _hold_open(page: Page | None, minutes: int) -> None:
         time.sleep(POLL_SECONDS)
 
 
-def _notify_payment(config: dict, cfg: AutobookConfig, offer: Offer, page: Page) -> None:
-    """Send the UPI request if configured; otherwise (or if that fails) ask user to pay."""
+def _notify_payment(config: dict, cfg: AutobookConfig, offer: Offer, page: Page) -> str:
+    """Send the UPI request if configured; otherwise (or if that fails) ask user to pay.
+
+    Returns the reminder title to repeat until the outcome is known.
+    """
     reason = "no upi_id configured"
     if cfg.upi_id:
         try:
@@ -262,14 +266,46 @@ def _notify_payment(config: dict, cfg: AutobookConfig, offer: Offer, page: Page)
                            "open Google Pay, check the amount, enter your PIN. "
                            f"Screenshot: {_shot(page, 'upi-sent')}",
                            monitor.PRIORITY_URGENT, page.url)
-            return
+            return f"STILL WAITING: approve ₹{total} in Google Pay"
         except HandOver as why:
             reason = str(why)
     monitor.notify(config, "PAY NOW: cart held on laptop",
                    f"{cfg.quantity} x {offer.name} at the payment page ({reason}). Pay in the "
-                   f"open window within {cfg.hold_minutes} min. "
+                   f"open window (Remote Desktop) within {cfg.hold_minutes} min. "
                    f"Screenshot: {_shot(page, 'payment')}",
                    monitor.PRIORITY_URGENT, page.url)
+    return "STILL WAITING: pay on the laptop (Remote Desktop)"
+
+
+def watch_payment(config: dict, cfg: AutobookConfig, offer: Offer, page: Page,
+                  nag_title: str) -> bool:
+    """Re-push every minute with time left until the page shows success/failure.
+
+    Returns True when the booking is confirmed on screen.
+    """
+    deadline = time.time() + cfg.hold_minutes * 60
+    last_nag = time.time()
+    while time.time() < deadline and not page.is_closed():
+        status = booking_status(_all_text(page))
+        if status == "success":
+            monitor.notify(config, "BOOKED ✅ tickets confirmed",
+                           f"{cfg.quantity} x {offer.name}. Check the District app > bookings. "
+                           f"Screenshot: {_shot(page, 'booked')}",
+                           monitor.PRIORITY_URGENT, "https://www.district.in/")
+            return True
+        if status == "failed":
+            monitor.notify(config, "PAYMENT FAILED / EXPIRED",
+                           "No money taken. Open Remote Desktop now to retry in the open window "
+                           f"(cart may still be held). Screenshot: {_shot(page, 'pay-failed')}",
+                           monitor.PRIORITY_URGENT, page.url)
+            return False
+        if time.time() - last_nag >= NAG_SECONDS:
+            left = max(0, int((deadline - time.time()) // 60))
+            monitor.notify(config, nag_title, f"About {left} min left on the hold. "
+                           f"{cfg.quantity} x {offer.name}.", monitor.PRIORITY_URGENT, page.url)
+            last_nag = time.time()
+        time.sleep(POLL_SECONDS)
+    return False
 
 
 def run_checkout(config: dict, cfg: AutobookConfig, offer: Offer, dry_run: bool) -> bool:
@@ -283,7 +319,10 @@ def run_checkout(config: dict, cfg: AutobookConfig, offer: Offer, dry_run: bool)
             page = context.pages[0] if context.pages else context.new_page()
             drive(page, config, cfg, offer, dry_run)
             reached = True
-            _notify_payment(config, cfg, offer, page)
+            nag = _notify_payment(config, cfg, offer, page)
+            if watch_payment(config, cfg, offer, page, nag):
+                context.close()
+                return reached
         except HandOver as why:
             prio = monitor.PRIORITY_INFO if dry_run else monitor.PRIORITY_URGENT
             monitor.notify(config, "AUTO-BOOK: finish manually",

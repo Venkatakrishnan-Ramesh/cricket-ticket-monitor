@@ -225,6 +225,34 @@ def queue_join_command(when: datetime, event_url: str, python: str) -> list[str]
     ]
 
 
+REMINDER_LEADS_MIN = (30, 10)
+
+
+def reminder_commands(when: datetime, python: str) -> list[list[str]]:
+    """systemd-run commands for 'sale in N min' pushes; past ones are skipped."""
+    cmds = []
+    for lead in REMINDER_LEADS_MIN:
+        at = when - timedelta(minutes=lead)
+        if at <= _now():
+            continue
+        cmds.append([
+            "systemd-run", "--user", f"--unit=tix-remind-{when:%Y%m%d%H%M}-{lead}",
+            f"--on-calendar={at:%Y-%m-%d %H:%M:%S} Asia/Kolkata",
+            "--timer-property=AccuracySec=1s", f"--working-directory={BASE_DIR}",
+            python, str(BASE_DIR / "monitor.py"), "--remind", str(lead),
+            "--sale", when.isoformat(),
+        ])
+    return cmds
+
+
+def send_reminder(config: dict, lead: int, sale: str) -> None:
+    when = datetime.fromisoformat(sale)
+    notify(config, f"SALE IN {lead} MIN ({when:%I:%M %p})",
+           "Keep your phone in hand: bot joins the queue 2 min before. Then watch for "
+           "THROUGH QUEUE and approve the UPI request fast (10-min window).",
+           PRIORITY_URGENT, "https://www.district.in/")
+
+
 def _join_url(url: str, config: dict) -> str:
     """News links are articles: join the queue on the configured District event instead."""
     if url.startswith(DISTRICT_EVENT_PREFIX):
@@ -239,8 +267,9 @@ def schedule_queue_join(config: dict, when: datetime, url: str, state: dict) -> 
     event_url = _join_url(url, config)
     if key in scheduled or not event_url:
         return
-    python = BASE_DIR / ".venv" / "bin" / "python"
-    cmd = queue_join_command(when, event_url, str(python if python.exists() else sys.executable))
+    venv = BASE_DIR / ".venv" / "bin" / "python"
+    python = str(venv if venv.exists() else sys.executable)
+    cmd = queue_join_command(when, event_url, python)
     label = when.strftime("%a %d %b %I:%M %p")
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=20)
@@ -250,6 +279,11 @@ def schedule_queue_join(config: dict, when: datetime, url: str, state: dict) -> 
                PRIORITY_URGENT, event_url)
         return
     scheduled.append(key)
+    for reminder in reminder_commands(when, python):
+        try:
+            subprocess.run(reminder, check=True, capture_output=True, text=True, timeout=20)
+        except (subprocess.SubprocessError, FileNotFoundError) as err:
+            print(f"[warn] reminder not scheduled: {err}", file=sys.stderr)
     notify(config, f"SALE TIME: {label} IST",
            f"IND vs SL 2nd ODI. Bot joins the queue at {(when - JOIN_LEAD):%I:%M %p} and holds "
            "your place; keep the laptop on. Source: " + url[:120], PRIORITY_URGENT, event_url)
@@ -317,12 +351,17 @@ def run_once(config: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-notify", action="store_true", help="send a test push and exit")
+    parser.add_argument("--remind", type=int, metavar="MIN", help="send 'sale in MIN min' push")
+    parser.add_argument("--sale", metavar="ISO", help="with --remind: sale time (ISO 8601)")
     args = parser.parse_args()
 
     config = load_json(CONFIG_PATH, None)
     if not config or not config.get("sources"):
         print(f"[error] missing/invalid {CONFIG_PATH}; run setup.sh", file=sys.stderr)
         return 1
+    if args.remind is not None and args.sale:
+        send_reminder(config, args.remind, args.sale)
+        return 0
     if args.test_notify:
         notify(config, "Ticket monitor test", "Push works. You'll get IND vs SL alerts here.",
                PRIORITY_HIGH, "https://www.ksca.cricket/")

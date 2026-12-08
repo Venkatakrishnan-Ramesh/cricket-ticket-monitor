@@ -141,6 +141,27 @@ class ScheduleCommandTest(unittest.TestCase):
         self.assertEqual(cmd[-3:], ["--queue-now", "--event", "https://www.district.in/events/x"])
         self.assertTrue(any(a.startswith("--unit=tix-join-202612101100") for a in cmd))
 
+    def test_reminder_commands_30_and_10_min_before(self):
+        from datetime import datetime
+        import target
+        when = datetime(2026, 12, 10, 11, 0, tzinfo=target.IST)
+        cmds = m.reminder_commands(when, "/py")
+        calendars = [a for c in cmds for a in c if a.startswith("--on-calendar=")]
+        self.assertEqual(calendars, ["--on-calendar=2026-12-10 10:30:00 Asia/Kolkata",
+                                     "--on-calendar=2026-12-10 10:50:00 Asia/Kolkata"])
+        self.assertTrue(all("--remind" in c for c in cmds))
+
+    def test_past_reminders_skipped(self):
+        from datetime import datetime
+        import target
+        when = datetime(2026, 12, 10, 11, 0, tzinfo=target.IST)
+        orig = m._now
+        m._now = lambda: datetime(2026, 12, 10, 10, 45, tzinfo=target.IST)
+        try:
+            self.assertEqual(len(m.reminder_commands(when, "/py")), 1)
+        finally:
+            m._now = orig
+
 
 if __name__ == "__main__":
     unittest.main()
