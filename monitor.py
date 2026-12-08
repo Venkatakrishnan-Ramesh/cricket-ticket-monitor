@@ -11,17 +11,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
+
+import target
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -186,6 +190,71 @@ def open_in_browser(config: dict, url: str) -> None:
         print(f"[warn] browser '{browser}' not found", file=sys.stderr)
 
 
+# ---------- sale time -> auto-join the queue ----------
+
+JOIN_LEAD = timedelta(minutes=2)
+DISTRICT_EVENT_PREFIX = "https://www.district.in/events/"
+
+
+def _now() -> datetime:
+    return datetime.now(target.IST)
+
+
+def find_sale_time(signal: Signal) -> datetime | None:
+    now = _now()
+    when = target.extract_sale_time(signal.text, now)
+    if when or not signal.url.startswith(DISTRICT_EVENT_PREFIX):
+        return when
+    try:
+        return target.district_sale_start(fetch(signal.url), now)
+    except requests.RequestException as err:
+        print(f"[warn] sale-time fetch {signal.url}: {err}", file=sys.stderr)
+        return None
+
+
+def queue_join_command(when: datetime, event_url: str, python: str) -> list[str]:
+    join_at = when - JOIN_LEAD
+    return [
+        "systemd-run", "--user", f"--unit=tix-join-{when:%Y%m%d%H%M}",
+        f"--on-calendar={join_at:%Y-%m-%d %H:%M:%S} Asia/Kolkata",
+        "--timer-property=AccuracySec=1s", "--property=TimeoutStartSec=11h",
+        f"--setenv=DISPLAY={os.environ.get('DISPLAY', ':0')}",
+        f"--setenv=WAYLAND_DISPLAY={os.environ.get('WAYLAND_DISPLAY', '')}",
+        f"--working-directory={BASE_DIR}",
+        python, str(BASE_DIR / "autobook.py"), "--queue-now", "--event", event_url,
+    ]
+
+
+def _join_url(url: str, config: dict) -> str:
+    """News links are articles: join the queue on the configured District event instead."""
+    if url.startswith(DISTRICT_EVENT_PREFIX):
+        return url
+    events = (config.get("autobook") or {}).get("events") or []
+    return events[0] if events else ""
+
+
+def schedule_queue_join(config: dict, when: datetime, url: str, state: dict) -> None:
+    key = when.isoformat()
+    scheduled = state.setdefault("_scheduled_joins", [])
+    event_url = _join_url(url, config)
+    if key in scheduled or not event_url:
+        return
+    python = BASE_DIR / ".venv" / "bin" / "python"
+    cmd = queue_join_command(when, event_url, str(python if python.exists() else sys.executable))
+    label = when.strftime("%a %d %b %I:%M %p")
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=20)
+    except (subprocess.SubprocessError, FileNotFoundError) as err:
+        notify(config, f"SALE TIME {label}: join manually",
+               f"Could not schedule the bot ({err}). Be on District 5 min early.",
+               PRIORITY_URGENT, event_url)
+        return
+    scheduled.append(key)
+    notify(config, f"SALE TIME: {label} IST",
+           f"IND vs SL 2nd ODI. Bot joins the queue at {(when - JOIN_LEAD):%I:%M %p} and holds "
+           "your place; keep the laptop on. Source: " + url[:120], PRIORITY_URGENT, event_url)
+
+
 # ---------- orchestration ----------
 
 def is_duplicate_url(signal: Signal, alerted_urls: set[str]) -> bool:
@@ -208,6 +277,8 @@ def check_source(source: dict, state: dict, config: dict) -> None:
         return
 
     src_state["failures"] = 0
+    # only our match: IND vs SL 2nd ODI, Bengaluru (drops Pune/Cuttack/Ahmedabad news)
+    signals = [s for s in signals if target.is_target_match(s.text, s.url)]
     seen = set(src_state["seen"])
     is_baseline = not src_state["baselined"]
     alerted_urls = set(state.setdefault("_alerted_urls", []))
@@ -220,6 +291,9 @@ def check_source(source: dict, state: dict, config: dict) -> None:
                 open_in_browser(config, signal.url)
             if signal.is_ticket:
                 alerted_urls.add(signal.url)
+            when = find_sale_time(signal)
+            if when:
+                schedule_queue_join(config, when, signal.url, state)
         seen.add(signal.key)
     state["_alerted_urls"] = sorted(alerted_urls)[-MAX_SEEN_PER_SOURCE:]
     src_state["seen"] = list(seen)[-MAX_SEEN_PER_SOURCE:]

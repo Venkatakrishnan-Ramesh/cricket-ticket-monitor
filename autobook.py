@@ -17,7 +17,7 @@ import argparse
 import re
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -289,6 +289,8 @@ def main() -> int:
     mode.add_argument("--queue-now", action="store_true",
                       help="join the first event's queue now, wait in it, then buy the first "
                            "wanted stand that the live seat list shows under the cap")
+    parser.add_argument("--event", metavar="URL",
+                        help="with --queue-now: District event URL (default: first in config)")
     mode.add_argument("--probe", metavar="STAND",
                       help="dry run on the first event for STAND (any availability); "
                            "stops before the final proceed click")
@@ -306,6 +308,11 @@ def main() -> int:
         import checkout
         return checkout.run_login(cfg)
     if args.queue_now:
+        if args.event:
+            if not _is_allowed_event(args.event):
+                print(f"[error] --event must be an https URL on {ALLOWED_HOSTS}", file=sys.stderr)
+                return 1
+            cfg = replace(cfg, events=(args.event, *[e for e in cfg.events if e != args.event]))
         return run_queue_now(config, cfg)
     if args.probe:
         import checkout

@@ -93,5 +93,54 @@ class DuplicateUrlTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)
 
 
+OTHER_MATCH_RSS = """<rss><channel>
+<item><title>IND vs SL Pune 3rd T20I Tickets: Price, Booking Date &amp; Guide</title>
+<link>https://news.example/pune</link></item>
+<item><title>India vs Sri Lanka 2nd ODI Bengaluru tickets: fresh sale opens Dec 10 at 11 AM</title>
+<link>https://news.example/blr</link></item>
+</channel></rss>"""
+
+
+class TargetFilterAndScheduleTest(unittest.TestCase):
+    def run_source(self, body, kind="rss", existing_state=None):
+        sent, scheduled = [], []
+        orig = (m.fetch, m.notify, m.open_in_browser, m.schedule_queue_join, m._now)
+        from datetime import datetime
+        import target
+        m._now = lambda: datetime(2026, 12, 8, 16, 0, tzinfo=target.IST)
+        m.fetch = lambda url: body
+        m.notify = lambda c, t, msg, p, click="": sent.append(t)
+        m.open_in_browser = lambda c, u: None
+        m.schedule_queue_join = lambda c, when, url, state: scheduled.append((when, url))
+        state = existing_state or {"News": {"seen": [], "failures": 0, "baselined": True}}
+        try:
+            m.check_source({"name": "News", "kind": kind, "url": "https://n/"}, state, {})
+        finally:
+            m.fetch, m.notify, m.open_in_browser, m.schedule_queue_join, m._now = orig
+        return sent, scheduled
+
+    def test_other_matches_are_not_alerted(self):
+        sent, _ = self.run_source(OTHER_MATCH_RSS)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("News", sent[0])
+
+    def test_sale_time_in_headline_schedules_join(self):
+        _, scheduled = self.run_source(OTHER_MATCH_RSS)
+        self.assertEqual(len(scheduled), 1)
+        when, url = scheduled[0]
+        self.assertEqual((when.month, when.day, when.hour), (12, 10, 11))
+
+
+class ScheduleCommandTest(unittest.TestCase):
+    def test_builds_systemd_run_two_minutes_early(self):
+        from datetime import datetime
+        import target
+        when = datetime(2026, 12, 10, 11, 0, tzinfo=target.IST)
+        cmd = m.queue_join_command(when, "https://www.district.in/events/x", "/py")
+        self.assertIn("--on-calendar=2026-12-10 10:58:00 Asia/Kolkata", cmd)
+        self.assertEqual(cmd[-3:], ["--queue-now", "--event", "https://www.district.in/events/x"])
+        self.assertTrue(any(a.startswith("--unit=tix-join-202612101100") for a in cmd))
+
+
 if __name__ == "__main__":
     unittest.main()

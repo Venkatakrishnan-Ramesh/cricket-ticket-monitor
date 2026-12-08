@@ -32,6 +32,16 @@
       "name": "Google News",
       "kind": "rss",
       "url": "https://news.google.com/rss/search?q=%22India+vs+Sri+Lanka%22+ODI+tickets+when:7d&hl=en-IN&gl=IN&ceid=IN:en"
+    },
+    {
+      "name": "News: Chinnaswamy tickets",
+      "kind": "rss",
+      "url": "https://news.google.com/rss/search?q=Chinnaswamy+(tickets+OR+%22ticket+sale%22)+when:7d&hl=en-IN&gl=IN&ceid=IN:en"
+    },
+    {
+      "name": "News: Bengaluru ODI tickets",
+      "kind": "rss",
+      "url": "https://news.google.com/rss/search?q=(Bengaluru+OR+Bangalore+OR+KSCA)+%22Sri+Lanka%22+ODI+tickets+when:7d&hl=en-IN&gl=IN&ceid=IN:en"
     }
   ],
   "autobook": {
