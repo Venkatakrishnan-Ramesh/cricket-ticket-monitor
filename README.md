@@ -29,9 +29,46 @@ systemd timer (every 2 min)
 
 ## What it does NOT do
 
-It never logs in, buys, solves CAPTCHAs or bypasses queues/bot protection. It tells you
-when to go; you book yourself. Sites that block scripts (e.g. BookMyShow returns 403) are
+`monitor.py` never logs in or buys. Nothing here solves CAPTCHAs, bypasses
+queues/bot protection or pays: the optional auto-book fills the cart and stops at payment. Sites that block scripts (e.g. BookMyShow returns 403) are
 covered only through news, not scraped around.
+
+## Auto-book (optional): fill the cart, you pay
+
+`autobook.py` watches stand-level availability (the event page's schema.org offers)
+every minute. When a wanted stand is in stock at or under your price cap, often a
+returned/released ticket after a sell-out, it:
+
+1. pushes an urgent ntfy alert ("AUTO-BOOK: B Stand available"),
+2. opens a logged-in Firefox (Playwright, own profile) on the event, clicks Book,
+   picks the stand in your preference order and sets the quantity,
+3. proceeds to the **payment page and stops**, pushes "PAY NOW", holds the window
+   open `hold_minutes` for you to pay and enter the OTP.
+
+Hard limits: it never clicks pay/place-order buttons (every click is checked),
+never types card/UPI/OTP details, never solves CAPTCHAs or skips a queue. On a CAPTCHA,
+queue, "Notify me", logged-out page or any unexpected layout it hands over: urgent push
+plus a screenshot in `autobook-shots/`, browser left open on that step.
+One attempt per stand per `cooldown_minutes` (must exceed `hold_minutes`, max 20);
+quantity capped at 6 and read back from the page before proceeding. Once a cart reaches
+payment the watcher pauses for good; delete `autobook_state.json` to re-arm it.
+
+```bash
+./setup-autobook.sh                                # venv + Playwright Firefox + 1-min timer
+.venv/bin/python autobook.py --login               # log in to District once, close window
+.venv/bin/python autobook.py --probe "B Stand"     # dry run; stops before final proceed
+# then set "enabled": true under "autobook" in config.json
+```
+
+Config (`config.json` → `autobook`): `events` (District URLs), `stands` (preference
+order, e.g. `["B Stand", "C Stand"]`; `B Stand` matches `Shanta Rangaswamy -B Stand`
+but not `BS Chandrshekhar`), `quantity`, `max_price_per_ticket` (INR, inclusive),
+`hold_minutes`, `cooldown_minutes`.
+
+The stand/quantity selectors are generic text/role matches: the logged-in booking
+flow differs per event, so run `--probe` once logged in and check the screenshots.
+Booking with automation may conflict with the ticket site's terms; you are the buyer
+and the final click is always yours.
 
 ## Setup (Linux, systemd)
 
@@ -62,7 +99,8 @@ loginctl enable-linger   # keep timer running after logout
 | Run once now | `python3 monitor.py` |
 | Test push | `python3 monitor.py --test-notify` |
 | Logs | `journalctl --user -u ticket-monitor -f` |
-| Tests | `python3 -m unittest -v test_monitor` |
+| Tests | `python3 -m unittest -v test_monitor test_stands test_autobook` |
+| Auto-book logs | `journalctl --user -u ticket-autobook -f` |
 | Stop after match | `systemctl --user disable --now ticket-monitor.timer && systemctl --user stop ticket-inhibit` |
 
 ## Adapting to another match

@@ -4,3 +4,7 @@ state.json
 __pycache__/
 *.pyc
 booking-plan.md
+.venv/
+.browser-profile/
+autobook_state.json
+autobook-shots/
