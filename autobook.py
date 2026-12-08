@@ -18,6 +18,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
@@ -26,7 +27,8 @@ import monitor
 import stands
 
 AUTOBOOK_STATE_PATH = monitor.BASE_DIR / "autobook_state.json"
-DEFAULT_PROFILE_DIR = monitor.BASE_DIR / ".browser-profile"
+# outside the repo so the saved login survives re-clones, worktrees and merges
+DEFAULT_PROFILE_DIR = Path.home() / ".ticket-monitor-browser"
 ALLOWED_HOSTS = ("district.in", "www.district.in")
 MAX_QUANTITY = 6
 DEFAULT_HOLD_MINUTES = 15
