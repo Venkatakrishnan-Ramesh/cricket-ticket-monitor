@@ -15,9 +15,14 @@ from pathlib import Path
 from playwright.sync_api import Error as PwError, Locator, Page, sync_playwright
 
 import monitor
+import stands
 from autobook import (BOOK_LABEL_RE, PROCEED_LABEL_RE, AutobookConfig, cta_state,
-                      detect_block, is_forbidden_label, is_payment_page, shows_quantity)
+                      detect_block, is_forbidden_label, is_payment_page, is_queue_page,
+                      live_seat_status, people_ahead, shows_quantity)
 from stands import Offer
+
+QUEUE_POLL_MS = 20_000
+QUEUE_PUSH_SECONDS = 600
 
 STEP_TIMEOUT_MS = 15_000
 PAGE_SETTLE_MS = 3_000
@@ -113,7 +118,54 @@ def _at_payment(page: Page) -> bool:
     return is_payment_page(_all_text(page), f"{page.url} {_frame_urls(page)}")
 
 
-def drive(page: Page, cfg: AutobookConfig, offer: Offer, dry_run: bool) -> None:
+def wait_in_queue(page: Page, config: dict, cfg: AutobookConfig) -> list:
+    """Hold our single place in District's queue until it redirects us. Never skips it.
+
+    Returns the last live seat status seen on the queue page.
+    """
+    status: list = []
+    deadline = time.time() + cfg.queue_max_hours * 3600
+    last_push = 0.0
+    while is_queue_page(_all_text(page), page.url):
+        text = _all_text(page)
+        if detect_block(text):
+            raise HandOver("CAPTCHA shown while in queue: solve it in the open window")
+        status = live_seat_status(text) or status
+        if time.time() - last_push >= QUEUE_PUSH_SECONDS:
+            ahead = people_ahead(text)
+            wanted = stands.pick_target(_offers(status, page.url), list(cfg.stands),
+                                        cfg.max_price_per_ticket)
+            monitor.notify(config, f"In queue: {ahead if ahead is not None else '?'} ahead",
+                           "Bot is holding your place. Wanted stand currently "
+                           f"{'AVAILABLE: ' + wanted.name if wanted else 'sold out'}.",
+                           monitor.PRIORITY_INFO, page.url)
+            last_push = time.time()
+        if time.time() > deadline:
+            raise HandOver(f"still in queue after {cfg.queue_max_hours} h; place left open")
+        page.wait_for_timeout(QUEUE_POLL_MS)
+    page.wait_for_load_state("domcontentloaded")
+    page.wait_for_timeout(PAGE_SETTLE_MS)
+    print(f"[step] through the queue: {page.url}")
+    return status
+
+
+def _offers(status: list, url: str) -> list[Offer]:
+    return [Offer(name, price, available, url) for name, price, available in status]
+
+
+def _choose_after_queue(cfg: AutobookConfig, status: list, fallback: Offer) -> Offer:
+    if not status:
+        return fallback
+    chosen = stands.pick_target(_offers(status, fallback.event_url), list(cfg.stands),
+                                cfg.max_price_per_ticket)
+    if chosen:
+        return chosen
+    open_now = ", ".join(f"{n} ₹{p}" for n, p, ok in status if ok)[:200] or "none"
+    raise HandOver(f"through the queue but no wanted stand at ≤₹{cfg.max_price_per_ticket}. "
+                   f"Open now: {open_now}. You have ~10 min to pick in the open window")
+
+
+def drive(page: Page, config: dict, cfg: AutobookConfig, offer: Offer, dry_run: bool) -> None:
     page.goto(offer.event_url, wait_until="domcontentloaded", timeout=STEP_TIMEOUT_MS * 2)
     page.wait_for_timeout(PAGE_SETTLE_MS)  # client-rendered CTA appears after hydration
     _check_page(page, "open event")
@@ -123,6 +175,13 @@ def drive(page: Page, cfg: AutobookConfig, offer: Offer, dry_run: bool) -> None:
     if state == "sold_out":
         raise HandOver("page shows Notify me / Sold out (not bookable right now)")
     safe_click(page, page.get_by_role("button", name=BOOK_LABEL_RE), "book button")
+    page.wait_for_timeout(PAGE_SETTLE_MS)
+    if is_queue_page(_all_text(page), page.url):
+        status = wait_in_queue(page, config, cfg)
+        offer = _choose_after_queue(cfg, status, offer)
+        monitor.notify(config, f"THROUGH QUEUE: grabbing {offer.name}",
+                       "10-minute window started. Get your phone ready to pay.",
+                       monitor.PRIORITY_URGENT, page.url)
     row = _select_stand(page, offer)
     _set_quantity(page, row, cfg.quantity)
     _shot(page, "cart")
@@ -155,7 +214,7 @@ def run_checkout(config: dict, cfg: AutobookConfig, offer: Offer, dry_run: bool)
             context = pw.firefox.launch_persistent_context(
                 cfg.profile_dir, headless=False, viewport={"width": 1280, "height": 900})
             page = context.pages[0] if context.pages else context.new_page()
-            drive(page, cfg, offer, dry_run)
+            drive(page, config, cfg, offer, dry_run)
             reached = True
             monitor.notify(config, "PAY NOW: cart held",
                            f"{cfg.quantity} x {offer.name} at the payment page. Check qty/total,"

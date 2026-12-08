@@ -32,7 +32,8 @@ DEFAULT_PROFILE_DIR = Path.home() / ".ticket-monitor-browser"
 ALLOWED_HOSTS = ("district.in", "www.district.in")
 MAX_QUANTITY = 6
 DEFAULT_HOLD_MINUTES = 15
-MAX_HOLD_MINUTES = 20  # systemd TimeoutStartSec is 25min; never kill Firefox mid-payment
+MAX_HOLD_MINUTES = 20
+MAX_QUEUE_HOURS = 10  # systemd TimeoutStartSec is 11h; never kill Firefox mid-queue/payment
 DEFAULT_COOLDOWN_MINUTES = 30
 BOOKED_KEY = "_reached_payment_at"
 
@@ -45,8 +46,10 @@ PROCEED_LABEL_RE = re.compile(
     re.IGNORECASE)
 CAPTCHA_RE = re.compile(r"captcha|verify\s+you\s+are\s+(?:a\s+)?human|are\s+you\s+a\s+robot",
                         re.IGNORECASE)
-QUEUE_RE = re.compile(r"waiting\s*room|in\s+(?:the\s+)?queue|queue\s*position|est\.?\s*wait",
-                      re.IGNORECASE)
+QUEUE_RE = re.compile(r"waiting\s*room|in\s+(?:the\s+)?queue|queue\s*position|"
+                      r"(?:people|persons?)\s+ahead\s+of\s+you", re.IGNORECASE)
+QUEUE_URL_RE = re.compile(r"/queue/", re.IGNORECASE)
+PEOPLE_AHEAD_RE = re.compile(r"([\d,]+)\s+(?:people|persons?)\s+ahead", re.IGNORECASE)
 BOOK_LABEL_RE = re.compile(r"^\s*(?:book|buy|get)(?:\s+(?:now|tickets?))?\s*$", re.IGNORECASE)
 SOLD_OUT_LABEL_RE = re.compile(r"^\s*(?:notify\s*me|sold\s*out|coming\s*soon)\s*$",
                                re.IGNORECASE)
@@ -63,6 +66,7 @@ class AutobookConfig:
     hold_minutes: int
     cooldown_minutes: int
     profile_dir: str
+    queue_max_hours: int = 6
 
 
 # ---------- pure logic (unit tested) ----------
@@ -93,6 +97,9 @@ def validate_config(raw: dict | None) -> AutobookConfig:
         raise ValueError(f"autobook.hold_minutes must be 1..{MAX_HOLD_MINUTES}")
     if cooldown <= hold:
         raise ValueError("autobook.cooldown_minutes must be longer than hold_minutes")
+    queue_hours = int(raw.get("queue_max_hours", 6))
+    if not 1 <= queue_hours <= MAX_QUEUE_HOURS:
+        raise ValueError(f"autobook.queue_max_hours must be 1..{MAX_QUEUE_HOURS}")
     return AutobookConfig(
         events=events,
         stands=wanted,
@@ -101,7 +108,14 @@ def validate_config(raw: dict | None) -> AutobookConfig:
         hold_minutes=hold,
         cooldown_minutes=cooldown,
         profile_dir=str(raw.get("profile_dir") or DEFAULT_PROFILE_DIR),
+        queue_max_hours=queue_hours,
     )
+
+
+def profile_in_use(profile_dir: str) -> bool:
+    """Firefox keeps a 'lock' symlink in the profile while running (queue wait in progress)."""
+    lock = Path(profile_dir) / "lock"
+    return lock.is_symlink() or lock.exists()
 
 
 def should_trigger(key: str, triggered: dict, now: float, cooldown_minutes: int) -> bool:
@@ -115,11 +129,34 @@ def is_forbidden_label(label: str) -> bool:
 
 
 def detect_block(page_text: str) -> str | None:
+    """Things only a human may handle. A queue is NOT a block: the bot waits in it."""
     if CAPTCHA_RE.search(page_text or ""):
         return "captcha"
-    if QUEUE_RE.search(page_text or ""):
-        return "queue"
     return None
+
+
+def is_queue_page(page_text: str, url: str) -> bool:
+    return bool(QUEUE_URL_RE.search(url or "") or QUEUE_RE.search(page_text or ""))
+
+
+def people_ahead(page_text: str) -> int | None:
+    found = PEOPLE_AHEAD_RE.search(page_text or "")
+    return int(found.group(1).replace(",", "")) if found else None
+
+
+def live_seat_status(page_text: str) -> list[tuple[str, int, bool]]:
+    """(stand, price, available) rows from the queue page's 'Current seat status' list."""
+    if "Current seat status" not in (page_text or ""):
+        return []
+    section = page_text.split("Current seat status", 1)[1]
+    lines = [ln.strip() for ln in section.splitlines() if ln.strip()]
+    rows = []
+    for i in range(len(lines) - 2):
+        price = re.fullmatch(r"₹\s*([\d,]+)", lines[i + 1])
+        if price and not lines[i].startswith("₹"):
+            available = lines[i + 2].lower() != "sold out"
+            rows.append((lines[i], int(price.group(1).replace(",", "")), available))
+    return rows
 
 
 def is_payment_page(page_text: str, url: str = "") -> bool:
@@ -173,6 +210,9 @@ def run_watch(config: dict, cfg: AutobookConfig) -> int:
         print(f"[info] cart reached payment at {state[BOOKED_KEY]}; auto-book paused. "
               f"Delete {AUTOBOOK_STATE_PATH.name} to re-arm.")
         return 0
+    if profile_in_use(cfg.profile_dir):
+        print("[skip] bot browser already running (in queue or checkout)")
+        return 0
     target = find_target(cfg)
     if not target:
         return 0
@@ -197,12 +237,33 @@ def run_watch(config: dict, cfg: AutobookConfig) -> int:
     return 0
 
 
+def run_queue_now(config: dict, cfg: AutobookConfig) -> int:
+    """Join the queue for the first event; stand is chosen from the live list once through."""
+    if profile_in_use(cfg.profile_dir):
+        print("[error] bot browser already running; close it first", file=sys.stderr)
+        return 1
+    placeholder = stands.Offer(cfg.stands[0], cfg.max_price_per_ticket, True, cfg.events[0])
+    monitor.notify(config, "Auto-book: joining queue",
+                   f"Holding your place for up to {cfg.queue_max_hours} h. Wanted: "
+                   f"{', '.join(cfg.stands)} ≤₹{cfg.max_price_per_ticket} x{cfg.quantity}.",
+                   monitor.PRIORITY_INFO, cfg.events[0])
+    import checkout
+    if checkout.run_checkout(config, cfg, placeholder, dry_run=False):
+        state = monitor.load_json(AUTOBOOK_STATE_PATH, {})
+        monitor.save_json(AUTOBOOK_STATE_PATH,
+                          {**state, BOOKED_KEY: time.strftime("%Y-%m-%d %H:%M:%S")})
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--login", action="store_true",
                       help="open the bot's browser profile so you can log in to District once")
+    mode.add_argument("--queue-now", action="store_true",
+                      help="join the first event's queue now, wait in it, then buy the first "
+                           "wanted stand that the live seat list shows under the cap")
     mode.add_argument("--probe", metavar="STAND",
                       help="dry run on the first event for STAND (any availability); "
                            "stops before the final proceed click")
@@ -219,6 +280,8 @@ def main() -> int:
     if args.login:
         import checkout
         return checkout.run_login(cfg)
+    if args.queue_now:
+        return run_queue_now(config, cfg)
     if args.probe:
         import checkout
         offer = stands.Offer(args.probe, cfg.max_price_per_ticket, True, cfg.events[0])

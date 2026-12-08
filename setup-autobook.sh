@@ -39,8 +39,8 @@ Environment="DISPLAY=${DISPLAY:-:0}"
 Environment="WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
 Environment="XAUTHORITY=${XAUTHORITY:-$HOME/.Xauthority}"
 ExecStart="$PY" "$DIR/autobook.py"
-# must exceed MAX_HOLD_MINUTES (20) so Firefox is never killed mid-payment
-TimeoutStartSec=25min
+# must exceed MAX_QUEUE_HOURS (10) + hold so Firefox is never killed mid-queue/payment
+TimeoutStartSec=11h
 UNIT
 
 cat > "$UNIT_DIR/ticket-autobook.timer" <<UNIT

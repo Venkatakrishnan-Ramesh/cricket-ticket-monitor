@@ -30,6 +30,8 @@ class ConfigTest(unittest.TestCase):
             {**VALID, "events": ["https://evil.example/district.in"]},
             {**VALID, "hold_minutes": ab.MAX_HOLD_MINUTES + 1},
             {**VALID, "hold_minutes": 15, "cooldown_minutes": 15},
+            {**VALID, "queue_max_hours": 0},
+            {**VALID, "queue_max_hours": ab.MAX_QUEUE_HOURS + 1},
         ]
         for cfg in bad:
             with self.assertRaises(ValueError, msg=cfg):
@@ -89,13 +91,75 @@ class GuardTest(unittest.TestCase):
 
     def test_detects_captcha_and_queue(self):
         self.assertEqual(ab.detect_block("Please complete the CAPTCHA"), "captcha")
-        self.assertEqual(ab.detect_block("You are in the queue. Est wait 4 min"), "queue")
         self.assertEqual(ab.detect_block("Verify you are human"), "captcha")
         self.assertIsNone(ab.detect_block("Select your stand"))
 
     def test_detects_payment_page(self):
         self.assertTrue(ab.is_payment_page("Choose payment method UPI Cards Netbanking"))
         self.assertFalse(ab.is_payment_page("Select quantity"))
+
+
+QUEUE_TEXT = """79,480 People ahead of you
+
+Muthoot Fincorp Series 2nd ODI
+
+You'll be auto-redirected to ticket selection page when it's your turn
+Complete your purchase within 10 minutes
+
+Current seat status
+
+Syed Kirmani Stand - P Corporate
+
+₹10000
+
+Available
+
+Grand Terrace
+
+₹5000
+
+Sold out
+
+Shanta Rangaswamy -B Stand
+
+₹3000
+
+Filling fast
+"""
+QUEUE_URL = ("https://www.district.in/webviews/events/queue/?sid=abc&target="
+             "https%3A%2F%2Fwww.district.in%2Fsgw%2Fevents%2Fbuy-page%2Fx")
+
+
+class QueueTest(unittest.TestCase):
+    def test_queue_page_detected_by_url_or_text(self):
+        self.assertTrue(ab.is_queue_page("", QUEUE_URL))
+        self.assertTrue(ab.is_queue_page(QUEUE_TEXT, "https://www.district.in/x"))
+        self.assertFalse(ab.is_queue_page("Select tickets", "https://www.district.in/sgw/buy"))
+
+    def test_queue_is_not_a_block(self):
+        self.assertIsNone(ab.detect_block(QUEUE_TEXT))
+
+    def test_people_ahead(self):
+        self.assertEqual(ab.people_ahead(QUEUE_TEXT), 79480)
+        self.assertEqual(ab.people_ahead("1 Person ahead of you"), 1)
+        self.assertIsNone(ab.people_ahead("Select tickets"))
+
+    def test_live_seat_status(self):
+        status = ab.live_seat_status(QUEUE_TEXT)
+        self.assertEqual(status[0], ("Syed Kirmani Stand - P Corporate", 10000, True))
+        self.assertEqual(status[1], ("Grand Terrace", 5000, False))
+        self.assertEqual(status[2], ("Shanta Rangaswamy -B Stand", 3000, True))
+        self.assertEqual(ab.live_seat_status("no list here"), [])
+
+
+class ProfileLockTest(unittest.TestCase):
+    def test_lock_symlink_means_in_use(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(ab.profile_in_use(tmp))
+            os.symlink("127.0.0.1:+1234", os.path.join(tmp, "lock"))  # dangling, like Firefox
+            self.assertTrue(ab.profile_in_use(tmp))
 
 
 class CtaStateTest(unittest.TestCase):
