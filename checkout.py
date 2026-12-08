@@ -16,7 +16,8 @@ from playwright.sync_api import Error as PwError, Locator, Page, sync_playwright
 
 import monitor
 import stands
-from autobook import (BOOK_LABEL_RE, PROCEED_LABEL_RE, AutobookConfig, cta_state,
+from autobook import (BOOK_LABEL_RE, PROCEED_LABEL_RE, UPI_SEND_LABEL_RE, AutobookConfig,
+                      cta_state, payable_total,
                       detect_block, is_forbidden_label, is_payment_page, is_queue_page,
                       live_seat_status, people_ahead, shows_quantity)
 from stands import Offer
@@ -199,10 +200,76 @@ def drive(page: Page, config: dict, cfg: AutobookConfig, offer: Offer, dry_run: 
         raise HandOver("did not reach the payment page")
 
 
+UPI_OPTION_RE = re.compile(r"^\s*(?:upi(?:\s*id)?|(?:pay\s*)?(?:via|using|with)\s*upi(?:\s*id)?|"
+                           r"enter\s*upi\s*id|add\s*(?:new\s*)?upi\s*id)\s*$", re.IGNORECASE)
+UPI_INPUT_SELECTOR = ("input[placeholder*='UPI' i], input[placeholder*='VPA' i], "
+                      "input[placeholder*='@'], input[name*='upi' i], input[name*='vpa' i], "
+                      "input[aria-label*='UPI' i], input[id*='upi' i], input[id*='vpa' i]")
+SHORT_TIMEOUT_MS = 4_000
+
+
+def _fill_upi_in_frame(frame, upi_id: str) -> bool:
+    option = frame.get_by_text(UPI_OPTION_RE).filter(visible=True)
+    if option.count():
+        option.first.click(timeout=SHORT_TIMEOUT_MS)
+        frame.wait_for_timeout(1_500)
+    box = frame.locator(UPI_INPUT_SELECTOR).filter(visible=True)
+    if not box.count():
+        return False
+    box.first.fill(upi_id, timeout=SHORT_TIMEOUT_MS)
+    return box.first.input_value(timeout=SHORT_TIMEOUT_MS).strip() == upi_id
+
+
+def send_upi_request(page: Page, cfg: AutobookConfig) -> int:
+    """Send a UPI collect request to the user's UPI app. Money moves only after they enter
+    their UPI PIN there. Returns the checked total. Raises HandOver on anything unexpected.
+    """
+    total = payable_total(_all_text(page))
+    if total is None:
+        raise HandOver("could not read the total on the payment page")
+    if total > cfg.max_total:
+        raise HandOver(f"total ₹{total} is above your limit ₹{cfg.max_total}; not sending")
+    for frame in page.frames:
+        try:
+            if not _fill_upi_in_frame(frame, cfg.upi_id):
+                continue
+            send = frame.get_by_role("button", name=UPI_SEND_LABEL_RE).filter(visible=True)
+            if not send.count():
+                raise HandOver("UPI ID entered but no Verify/Pay button found")
+            label = (send.first.inner_text(timeout=SHORT_TIMEOUT_MS) or "").strip()
+            send.first.click(timeout=STEP_TIMEOUT_MS)
+            print(f"[step] UPI request: clicked '{label}' for ₹{total}")
+            return total
+        except PwError as err:
+            raise HandOver(f"UPI step failed: {str(err).splitlines()[0]}") from err
+    raise HandOver("no UPI ID option on the payment page")
+
+
 def _hold_open(page: Page | None, minutes: int) -> None:
     deadline = time.time() + minutes * 60
     while page is not None and time.time() < deadline and not page.is_closed():
         time.sleep(POLL_SECONDS)
+
+
+def _notify_payment(config: dict, cfg: AutobookConfig, offer: Offer, page: Page) -> None:
+    """Send the UPI request if configured; otherwise (or if that fails) ask user to pay."""
+    reason = "no upi_id configured"
+    if cfg.upi_id:
+        try:
+            total = send_upi_request(page, cfg)
+            monitor.notify(config, f"APPROVE ₹{total} IN YOUR UPI APP",
+                           f"{cfg.quantity} x {offer.name}. Request sent to {cfg.upi_id}: "
+                           "open Google Pay, check the amount, enter your PIN. "
+                           f"Screenshot: {_shot(page, 'upi-sent')}",
+                           monitor.PRIORITY_URGENT, page.url)
+            return
+        except HandOver as why:
+            reason = str(why)
+    monitor.notify(config, "PAY NOW: cart held on laptop",
+                   f"{cfg.quantity} x {offer.name} at the payment page ({reason}). Pay in the "
+                   f"open window within {cfg.hold_minutes} min. "
+                   f"Screenshot: {_shot(page, 'payment')}",
+                   monitor.PRIORITY_URGENT, page.url)
 
 
 def run_checkout(config: dict, cfg: AutobookConfig, offer: Offer, dry_run: bool) -> bool:
@@ -216,11 +283,7 @@ def run_checkout(config: dict, cfg: AutobookConfig, offer: Offer, dry_run: bool)
             page = context.pages[0] if context.pages else context.new_page()
             drive(page, config, cfg, offer, dry_run)
             reached = True
-            monitor.notify(config, "PAY NOW: cart held",
-                           f"{cfg.quantity} x {offer.name} at the payment page. Check qty/total,"
-                           f" then pay + OTP within {cfg.hold_minutes} min. "
-                           f"Screenshot: {_shot(page, 'payment')}",
-                           monitor.PRIORITY_URGENT, page.url)  # tap opens the payment page
+            _notify_payment(config, cfg, offer, page)
         except HandOver as why:
             prio = monitor.PRIORITY_INFO if dry_run else monitor.PRIORITY_URGENT
             monitor.notify(config, "AUTO-BOOK: finish manually",

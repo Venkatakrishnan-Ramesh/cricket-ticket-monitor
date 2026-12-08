@@ -34,6 +34,17 @@ MAX_QUANTITY = 6
 DEFAULT_HOLD_MINUTES = 15
 MAX_HOLD_MINUTES = 20
 MAX_QUEUE_HOURS = 10  # systemd TimeoutStartSec is 11h; never kill Firefox mid-queue/payment
+FEE_MARGIN = 0.18  # convenience fee + GST headroom over ticket price for max_total
+
+UPI_ID_RE = re.compile(r"[A-Za-z0-9.\-_]{2,256}@[A-Za-z]{2,64}")
+TOTAL_RE = re.compile(
+    r"(?:total(?:\s*amount)?|amount\s*payable|to\s*pay|grand\s*total)\s*:?\s*\n?\s*₹\s*"
+    r"([\d,]+(?:\.\d+)?)", re.IGNORECASE)
+# the ONE pay-type button the bot may press: sends a UPI collect request that the user
+# must still approve with their UPI PIN; only pressed after the UPI ID is typed in
+UPI_SEND_LABEL_RE = re.compile(
+    r"^\s*(?:verify\s*(?:and|&)\s*pay|pay(?:\s*₹\s*[\d,.]+)?|proceed|send\s*request)\s*$",
+    re.IGNORECASE)
 DEFAULT_COOLDOWN_MINUTES = 30
 BOOKED_KEY = "_reached_payment_at"
 
@@ -67,6 +78,8 @@ class AutobookConfig:
     cooldown_minutes: int
     profile_dir: str
     queue_max_hours: int = 6
+    upi_id: str | None = None
+    max_total: int = 0
 
 
 # ---------- pure logic (unit tested) ----------
@@ -100,6 +113,10 @@ def validate_config(raw: dict | None) -> AutobookConfig:
     queue_hours = int(raw.get("queue_max_hours", 6))
     if not 1 <= queue_hours <= MAX_QUEUE_HOURS:
         raise ValueError(f"autobook.queue_max_hours must be 1..{MAX_QUEUE_HOURS}")
+    upi_id = raw.get("upi_id") or None
+    if upi_id is not None and not UPI_ID_RE.fullmatch(str(upi_id)):
+        raise ValueError("autobook.upi_id must look like name@bank (e.g. someone@oksbi)")
+    max_total = int(raw.get("max_total") or cap * quantity * (1 + FEE_MARGIN))
     return AutobookConfig(
         events=events,
         stands=wanted,
@@ -109,7 +126,15 @@ def validate_config(raw: dict | None) -> AutobookConfig:
         cooldown_minutes=cooldown,
         profile_dir=str(raw.get("profile_dir") or DEFAULT_PROFILE_DIR),
         queue_max_hours=queue_hours,
+        upi_id=upi_id,
+        max_total=max_total,
     )
+
+
+def payable_total(page_text: str) -> int | None:
+    """Last 'Total / Amount payable' rupee figure on the payment page."""
+    found = TOTAL_RE.findall(page_text or "")
+    return int(float(found[-1].replace(",", ""))) if found else None
 
 
 def profile_in_use(profile_dir: str) -> bool:

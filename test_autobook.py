@@ -152,6 +152,33 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(ab.live_seat_status("no list here"), [])
 
 
+class UpiTest(unittest.TestCase):
+    def test_upi_id_validation(self):
+        cfg = ab.validate_config({**VALID, "upi_id": "someone-1@oksbi"})
+        self.assertEqual(cfg.upi_id, "someone-1@oksbi")
+        self.assertIsNone(ab.validate_config(VALID).upi_id)
+        for bad in ["no-at-sign", "a@", "@oksbi", "a b@oksbi", "x@ok sbi"]:
+            with self.assertRaises(ValueError, msg=bad):
+                ab.validate_config({**VALID, "upi_id": bad})
+
+    def test_max_total_defaults_to_cap_plus_fees(self):
+        cfg = ab.validate_config(VALID)  # 2 x 4000
+        self.assertEqual(cfg.max_total, int(8000 * (1 + ab.FEE_MARGIN)))
+        self.assertEqual(ab.validate_config({**VALID, "max_total": 8500}).max_total, 8500)
+
+    def test_payable_total(self):
+        self.assertEqual(ab.payable_total("Tickets ₹6,000\nFee ₹708\nTotal amount ₹6,708"), 6708)
+        self.assertEqual(ab.payable_total("Amount payable\n₹ 7,080.00"), 7080)
+        self.assertEqual(ab.payable_total("Grand Total: ₹9,440"), 9440)
+        self.assertIsNone(ab.payable_total("Choose payment method"))
+
+    def test_upi_send_label(self):
+        for ok in ["Verify and Pay", "Pay", "Pay ₹6,708", "Proceed", "Verify & Pay"]:
+            self.assertTrue(ab.UPI_SEND_LABEL_RE.match(ok), ok)
+        for bad in ["Pay with card", "Netbanking", "Cancel"]:
+            self.assertFalse(ab.UPI_SEND_LABEL_RE.match(bad), bad)
+
+
 class ProfileLockTest(unittest.TestCase):
     def test_lock_symlink_means_in_use(self):
         import os

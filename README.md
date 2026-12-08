@@ -60,6 +60,15 @@ payment the watcher pauses for good; delete `autobook_state.json` to re-arm it.
 # then set "enabled": true under "autobook" in config.json
 ```
 
+**Queue:** on District's waiting room the bot holds its single place (never skips it),
+pushes "N ahead" every 10 min for up to `queue_max_hours`, then buys from the queue
+page's live seat list. `autobook.py --queue-now` joins immediately.
+
+**UPI request (optional `upi_id`):** at the payment page the bot checks the total is at
+most `max_total` (default 2 x cap + 18% fees), picks UPI, types your UPI ID and sends
+the request. No money moves until you approve it with your UPI PIN in your UPI app.
+Anything unexpected falls back to a "PAY NOW" push with the cart held on the laptop.
+
 Config (`config.json` → `autobook`): `events` (District URLs), `stands` (preference
 order, e.g. `["B Stand", "C Stand"]`; `B Stand` matches `Shanta Rangaswamy -B Stand`
 but not `BS Chandrshekhar`), `quantity`, `max_price_per_ticket` (INR, inclusive),
