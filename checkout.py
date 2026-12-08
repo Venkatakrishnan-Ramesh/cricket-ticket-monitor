@@ -161,7 +161,7 @@ def run_checkout(config: dict, cfg: AutobookConfig, offer: Offer, dry_run: bool)
                            f"{cfg.quantity} x {offer.name} at the payment page. Check qty/total,"
                            f" then pay + OTP within {cfg.hold_minutes} min. "
                            f"Screenshot: {_shot(page, 'payment')}",
-                           monitor.PRIORITY_URGENT, offer.event_url)
+                           monitor.PRIORITY_URGENT, page.url)  # tap opens the payment page
         except HandOver as why:
             prio = monitor.PRIORITY_INFO if dry_run else monitor.PRIORITY_URGENT
             monitor.notify(config, "AUTO-BOOK: finish manually",
