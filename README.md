@@ -79,6 +79,25 @@ flow differs per event, so run `--probe` once logged in and check the screenshot
 Booking with automation may conflict with the ticket site's terms; you are the buyer
 and the final click is always yours.
 
+## Rumour check
+
+Seen a claim on Instagram/WhatsApp ("tickets drop tomorrow 6 pm")? Share it in the ntfy
+app to your private topic with `-rumors` appended (e.g. `tix-abc123-rumors`), or run
+`python3 rumors.py "the claim"`. Within one monitor run (2 min) you get a push:
+
+| Verdict | Meaning | Bot action |
+|---|---|---|
+| CONFIRMED | District/KSCA page shows that sale time, or a new 2nd ODI event appeared | schedules queue join |
+| CONTRADICTED | official page shows a different sale time | schedules join at the official time |
+| LIKELY | 2+ news outlets agree, nothing official yet | re-checks every run |
+| UNCONFIRMED | nothing backs it | re-checks every run |
+
+Open rumours are re-checked until an hour after the claimed time (48 h if no time) and you
+are pushed again when the verdict improves. Optional `rumor_feeds` (Atom URLs) in
+config.json adds feed sources; Reddit blocks unauthenticated feeds, so none by default.
+Only 2nd ODI / Bengaluru / Chinnaswamy / KSCA items count, and a "sale" time later than an
+hour before first ball is treated as the match time, not a sale.
+
 ## Setup (Linux, systemd)
 
 ```bash

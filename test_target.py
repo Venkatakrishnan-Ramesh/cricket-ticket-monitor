@@ -68,6 +68,15 @@ class SaleTimeTest(unittest.TestCase):
         self.assertIsNone(t.extract_sale_time("Sale opens at 11 AM", NOW))
         self.assertIsNone(t.extract_sale_time("Sale opens December 10", NOW))
 
+    def test_match_start_is_not_a_sale_time(self):
+        self.assertIsNone(t.extract_sale_time(
+            "IND vs SL 2nd ODI tickets for the Dec 16 match at 2 PM", NOW))
+
+    def test_relative_days(self):
+        self.assertEqual(t.extract_sale_time("Tickets drop tomorrow 6 pm", NOW), self.at(9, 18))
+        self.assertEqual(t.extract_sale_time("Sale live today at 8 PM", NOW), self.at(8, 20))
+        self.assertIsNone(t.extract_sale_time("Sale live today at 9 AM", NOW))  # already past
+
     def test_earliest_of_several(self):
         text = "Member sale opens Dec 12 at 10 AM. Public sale opens Dec 10 at 11 AM."
         self.assertEqual(t.extract_sale_time(text, NOW), self.at(10, 11))

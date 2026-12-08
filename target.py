@@ -29,8 +29,13 @@ DATE_RE = re.compile(
     rf"\b(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m1>{_MONTH})\b"
     rf"|\b(?P<m2>{_MONTH})\s+(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\b", re.IGNORECASE)
 TIME_RE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", re.IGNORECASE)
-SALE_RE = re.compile(r"\bsales?\b|\bbooking\b|\bgo(?:es)?\s+live\b|\bopens?\b|"
-                     r"\bavailable\s+from\b|\bon\s+sale\b", re.IGNORECASE)
+SALE_RE = re.compile(r"\bsales?\b|\bbooking\b|\bgo(?:es)?\s+live\b|\blive\b|\bopens?\b|"
+                     r"\bavailable\s+from\b|\bon\s+sale\b|\btickets?\b|\bdrop(?:s|ping)?\b",
+                     re.IGNORECASE)
+# 2nd ODI first ball; a "sale" time from an hour before this is really the match time
+MATCH_START = datetime(2026, 12, 16, 14, 0, tzinfo=IST)
+LATEST_SALE = MATCH_START - timedelta(hours=1)
+RELATIVE_DAY_RE = re.compile(r"\btomorrow\b|\btoday\b|\btonight\b", re.IGNORECASE)
 YEAR_ROLLOVER = timedelta(days=180)
 
 
@@ -44,12 +49,23 @@ def _normalise(text: str) -> str:
     return re.sub(rf"\b({_MONTH})\.", r"\1", text, flags=re.IGNORECASE)
 
 
+def _sentence_date(sentence: str, now: datetime) -> tuple[int, int] | None:
+    date = DATE_RE.search(sentence)
+    if date:
+        return (MONTHS[(date.group("m1") or date.group("m2"))[:3].lower()],
+                int(date.group("d1") or date.group("d2")))
+    relative = RELATIVE_DAY_RE.search(sentence)
+    if relative:
+        day = now + timedelta(days=1 if relative.group(0).lower() == "tomorrow" else 0)
+        return day.month, day.day
+    return None
+
+
 def _sentence_time(sentence: str, now: datetime) -> datetime | None:
-    date, clock = DATE_RE.search(sentence), TIME_RE.search(sentence)
+    date, clock = _sentence_date(sentence, now), TIME_RE.search(sentence)
     if not (date and clock and SALE_RE.search(sentence)):
         return None
-    day = int(date.group("d1") or date.group("d2"))
-    month = MONTHS[(date.group("m1") or date.group("m2"))[:3].lower()]
+    month, day = date
     hour, minute = int(clock.group(1)) % 12, int(clock.group(2) or 0)
     if clock.group(3).lower() == "pm":
         hour += 12
@@ -59,12 +75,13 @@ def _sentence_time(sentence: str, now: datetime) -> datetime | None:
         return None
     if when < now - YEAR_ROLLOVER:
         when = when.replace(year=now.year + 1)
-    return when if when > now else None
+    return when if now < when < LATEST_SALE else None
 
 
 def extract_sale_time(text: str, now: datetime) -> datetime | None:
     """Earliest future 'sale opens <date> <time>' found in one sentence of the text."""
-    found = [_sentence_time(s, now) for s in re.split(r"[.!?\n|;]", _normalise(text or ""))]
+    # not split on ! or ?: social posts write "Tickets live tomorrow 6 pm!! Dec 9"
+    found = [_sentence_time(s, now) for s in re.split(r"[.\n|;]", _normalise(text or ""))]
     future = [when for when in found if when]
     return min(future) if future else None
 

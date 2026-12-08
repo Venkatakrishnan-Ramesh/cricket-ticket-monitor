@@ -305,6 +305,11 @@ def run_once(config: dict) -> None:
     state = load_json(STATE_PATH, {})
     for source in config["sources"]:
         check_source(source, state, config)
+    try:
+        import rumors  # lazy: rumors imports this module
+        rumors.run(config, state)
+    except Exception as err:  # rumour checks must never break release monitoring
+        print(f"[error] rumor validation: {type(err).__name__}: {err}", file=sys.stderr)
     state["_last_run"] = time.strftime("%Y-%m-%d %H:%M:%S")
     save_json(STATE_PATH, state)
 
