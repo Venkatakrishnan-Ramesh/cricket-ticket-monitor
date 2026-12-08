@@ -34,7 +34,7 @@ Description=Cricket ticket auto-book watcher (stops at payment)
 
 [Service]
 Type=oneshot
-WorkingDirectory="$DIR"
+WorkingDirectory=$DIR
 Environment="DISPLAY=${DISPLAY:-:0}"
 Environment="WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
 Environment="XAUTHORITY=${XAUTHORITY:-$HOME/.Xauthority}"
