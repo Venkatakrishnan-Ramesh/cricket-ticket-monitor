@@ -160,18 +160,25 @@ def _wait_and_click_book(page: Page, step: str) -> None:
 
     Polls every 10s for up to 2 min (sale countdown becomes live).
     """
-    deadline = time.time() + 120  # 2 minute max wait
+    deadline = time.time() + 120
     while time.time() < deadline:
         try:
-            btn = page.get_by_role("button", name=BOOK_LABEL_RE).filter(visible=True).first
-            btn.wait_for(state="visible", timeout=STEP_TIMEOUT_MS)
-            safe_click(page, btn, step)
-            return
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            page.wait_for_timeout(1_000)
+            for btn in page.get_by_role("button").filter(visible=True).all():
+                try:
+                    label = _label(btn)
+                    if BOOK_LABEL_RE.search(label):
+                        safe_click(page, btn, step)
+                        return
+                except:
+                    continue
         except PwError:
-            if time.time() > deadline - 10:
-                raise HandOver("Book button never appeared (sale did not start)")
-            page.wait_for_timeout(10_000)  # 10s polling interval
-            page.reload(wait_until="domcontentloaded")
+            pass
+        if time.time() > deadline - 10:
+            raise HandOver("Book button never appeared (sale did not start)")
+        page.wait_for_timeout(10_000)
+        page.reload(wait_until="domcontentloaded")
 
 
 def _choose_after_queue(cfg: AutobookConfig, status: list, fallback: Offer) -> Offer:
