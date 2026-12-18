@@ -155,6 +155,25 @@ def _offers(status: list, url: str) -> list[Offer]:
     return [Offer(name, price, available, url) for name, price, available in status]
 
 
+def _wait_and_click_book(page: Page, step: str) -> None:
+    """Wait for 'Book tickets' button to appear, then click it.
+
+    Polls every 10s for up to 2 min (sale countdown becomes live).
+    """
+    deadline = time.time() + 120  # 2 minute max wait
+    while time.time() < deadline:
+        try:
+            btn = page.get_by_role("button", name=BOOK_LABEL_RE).filter(visible=True).first
+            btn.wait_for(state="visible", timeout=STEP_TIMEOUT_MS)
+            safe_click(page, btn, step)
+            return
+        except PwError:
+            if time.time() > deadline - 10:
+                raise HandOver("Book button never appeared (sale did not start)")
+            page.wait_for_timeout(10_000)  # 10s polling interval
+            page.reload(wait_until="domcontentloaded")
+
+
 def _choose_after_queue(cfg: AutobookConfig, status: list, fallback: Offer) -> Offer:
     if not status:
         return fallback
@@ -176,7 +195,7 @@ def drive(page: Page, config: dict, cfg: AutobookConfig, offer: Offer, dry_run: 
         raise HandOver("not logged in: run `autobook.py --login` once")
     if state == "sold_out":
         raise HandOver("page shows Notify me / Sold out (not bookable right now)")
-    safe_click(page, page.get_by_role("button", name=BOOK_LABEL_RE), "book button")
+    _wait_and_click_book(page, "book button")
     page.wait_for_timeout(PAGE_SETTLE_MS)
     if is_queue_page(_all_text(page), page.url):
         status = wait_in_queue(page, config, cfg)
